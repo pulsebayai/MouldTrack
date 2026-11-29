@@ -4,7 +4,7 @@
  * `e2e/failure-reporter.ts` prints them (with Playwright's error-context.md) into the job log. Nothing is stored for passing tests.
  */
 import { test as base, type Request } from '@playwright/test';
-import { formatConsole, formatNetwork, pathOf, type NetCall } from './diagnostics-format';
+import { formatConsole, formatNetwork, pathOf, pickRateLimitHeaders, type NetCall } from './diagnostics-format';
 
 export * from '@playwright/test';
 
@@ -29,6 +29,11 @@ export const test = base.extend<{ _diagnostics: void }>({
       context.on('requestfailed', (r) => {
         inflight.delete(r);
         calls.push({ method: r.method(), path: pathOf(r.url()), status: 'failed', ms: Date.now() - (started.get(r) ?? Date.now()), at: (started.get(r) ?? first) - first });
+      });
+      // Every 429, in passing tests too: recorded as an annotation that failure-reporter.ts totals at the end of the run.
+      context.on('response', (res) => {
+        if (res.status() !== 429) return;
+        testInfo.annotations.push({ type: 'hosting-429', description: JSON.stringify({ path: pathOf(res.url()), at: new Date().toISOString(), headers: pickRateLimitHeaders(res.headers()) }) });
       });
       context.on('console', (m) => {
         if (m.type() === 'error') errors.push(`console.error: ${m.text()}`);
