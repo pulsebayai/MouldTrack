@@ -149,7 +149,7 @@ jobs:
     # reset is skipped for staging/prod and fixtures for dev/prod; a failed or cancelled reset or fixtures job stops the run before any test touches the data
     if: ${{ !cancelled() && needs.setup.result == 'success' && (needs.reset.result == 'success' || needs.reset.result == 'skipped') && (needs.fixtures.result == 'success' || needs.fixtures.result == 'skipped') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40 # one browser on hosted targets (playwright.config.ts): ~20 min of tests, was ~10 with two
     env:
       BASE_URL: ${{ needs.setup.outputs.base_url }}
       E2E_FIXTURE_PASSWORD: ${{ secrets.E2E_FIXTURE_PASSWORD }}
