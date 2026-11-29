@@ -1,4 +1,4 @@
-import { formatConsole, formatFailure, formatNetwork, maskPhone, pathOf, redact, summarizeHierarchy } from '../../e2e/diagnostics-format';
+import { formatConsole, formatFailure, formatNetwork, formatRateLimited, maskPhone, pathOf, pickRateLimitHeaders, redact, summarizeHierarchy } from '../../e2e/diagnostics-format';
 
 const JWT = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
 
@@ -73,5 +73,32 @@ describe('Maestro hierarchy summary', () => {
     expect(out).toContain('+91******2345');
     expect(out).not.toContain('9000012345');
     expect(summarizeHierarchy('not json')).toBe('not json');
+  });
+});
+
+describe('429 (rate-limited) responses', () => {
+  it('keeps only allow-listed headers, redacted, and never cookies or auth', () => {
+    const h = pickRateLimitHeaders({
+      'retry-after': '30', 'x-ratelimit-remaining': '0', 'ratelimit-policy': '100;w=60', server: 'cloudflare', 'cf-ray': '8f00aa11bb22cc33-BOM',
+      'set-cookie': 'sid=abc', authorization: `Bearer ${JWT}`, 'content-type': 'text/plain', 'x-expo-request-id': 'req-1',
+    });
+    expect(h).toEqual({ 'retry-after': '30', 'x-ratelimit-remaining': '0', 'ratelimit-policy': '100;w=60', server: 'cloudflare', 'cf-ray': '8f00aa11bb22cc33-BOM', 'x-expo-request-id': 'req-1' });
+  });
+  it('summarises the run: count, tests affected, hosts, first events with headers', () => {
+    const ev = (test: string, i: number) => ({ test, path: `h.expo.app/_expo/static/js/web/a${i}.js`, at: `2026-11-29T02:0${i}:00.000Z`, headers: { 'retry-after': '30', 'cf-ray': `ray${i}` } });
+    const out = formatRateLimited([ev('t1', 1), ev('t1', 2), ev('t2 +919000012345', 3)]);
+    expect(out).toMatch(/3 responses with status 429 in 2 tests/);
+    expect(out).toContain('h.expo.app: 3');
+    expect(out).toContain('2026-11-29T02:01:00.000Z');
+    expect(out).toContain('retry-after=30');
+    expect(out).toContain('+91******2345');
+    expect(out).not.toContain('9000012345');
+    expect(formatRateLimited([])).toMatch(/0 responses with status 429/);
+  });
+  it('bounds the listed events', () => {
+    const many = Array.from({ length: 50 }, (_, i) => ({ test: 't', path: `h/${i}`, at: 'x', headers: {} }));
+    const out = formatRateLimited(many);
+    expect(out).toContain('(first 20 of 50)');
+    expect(out).not.toContain('h/20 ');
   });
 });

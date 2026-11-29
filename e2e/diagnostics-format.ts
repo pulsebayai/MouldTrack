@@ -74,6 +74,37 @@ export function formatFailure(title: string, parts: { name: string; body: string
   return out.join('\n');
 }
 
+/**
+ * 429 diagnostics (2026-11-28 nightlies: EAS Hosting answered 429 for JS chunks). Only these response headers are kept, so the log shows
+ * who limited the request (server / CDN ray / request id) and the limit itself (retry-after, rate-limit headers); never cookies or auth.
+ */
+const RATE_LIMIT_HEADER = /^(retry-after|x-ratelimit-[a-z-]+|ratelimit(-[a-z-]+)?|server|via|cf-ray|cf-cache-status|x-cache|age|date|x-[a-z-]*request-id)$/;
+
+export function pickRateLimitHeaders(headers: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) if (RATE_LIMIT_HEADER.test(k.toLowerCase())) out[k.toLowerCase()] = redact(String(v).slice(0, 200), true);
+  return out;
+}
+
+export type RateLimited = { test: string; path: string; at: string; headers: Record<string, string> };
+
+/** Run-level summary printed after every hosted web run (pass or fail), so the 429 rate is visible even when no test fails. */
+export function formatRateLimited(events: RateLimited[], limit = 20): string {
+  const tests = new Set(events.map((e) => e.test));
+  const head = `HOSTING 429 SUMMARY: ${events.length} responses with status 429 in ${tests.size} tests`;
+  if (events.length === 0) return head;
+  const hosts = new Map<string, number>();
+  for (const e of events) {
+    const h = e.path.split('/')[0] ?? '';
+    hosts.set(h, (hosts.get(h) ?? 0) + 1);
+  }
+  const lines = events.slice(0, limit).map((e) => `${e.at}  ${e.path}  [${e.test}]  ${Object.entries(e.headers).map(([k, v]) => `${k}=${v}`).join(' ') || '(no rate-limit headers)'}`);
+  return redact(
+    [head, `by host: ${[...hosts].map(([h, n]) => `${h}: ${n}`).join(', ')}`, events.length > limit ? `(first ${limit} of ${events.length})` : '', ...lines].filter(Boolean).join('\n'),
+    true,
+  );
+}
+
 type HNode = { attributes?: Record<string, string>; children?: HNode[] };
 
 /** Maestro `hierarchy` JSON -> one line per element that has an id, text or accessibility label (what is on screen, not the layout tree). */
