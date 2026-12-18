@@ -1,9 +1,11 @@
-# Keeps the Free-plan STAGING project from pausing (7 days idle). Read-only; skips if staging secrets are absent.
+# Keeps the Free-plan STAGING project from pausing. Supabase pauses a Free project after a week of low DATABASE activity,
+# so this runs daily and makes one real read query (an Auth health check alone does not count). Read-only; GET only.
+# Skips if staging secrets are absent.
 name: keepalive
 
 on:
   schedule:
-    - cron: '30 3 * * 1' # Mondays 09:00 IST
+    - cron: '47 21 * * *' # daily 03:17 IST (off the hour: GitHub delays on-the-hour schedules)
   workflow_dispatch:
 
 permissions:
@@ -12,11 +14,16 @@ permissions:
 jobs:
   ping:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     env:
       URL: ${{ secrets.STAGING_SUPABASE_URL }}
       KEY: ${{ secrets.STAGING_SUPABASE_ANON_KEY }}
+      SERVICE_KEY: ${{ secrets.STAGING_SUPABASE_SERVICE_ROLE_KEY }}
     steps:
       - run: |
-          if [ -z "$URL" ] || [ -z "$KEY" ]; then echo "staging secrets not set yet; skipping"; exit 0; fi
-          code=$(curl -s -o /dev/null -w '%{http_code}' -H "apikey: $KEY" "$URL/auth/v1/health")
-          echo "staging auth health: HTTP $code"; [ "$code" = "200" ]
+          if [ -z "$URL" ] || [ -z "$KEY" ] || [ -z "$SERVICE_KEY" ]; then echo "staging secrets not set yet; skipping"; exit 0; fi
+          auth=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 -H "apikey: $KEY" "$URL/auth/v1/health")
+          echo "staging auth health: HTTP $auth"
+          db=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 -H "apikey: $SERVICE_KEY" -H "Authorization: Bearer $SERVICE_KEY" "$URL/rest/v1/tenant?select=id&limit=1")
+          echo "staging database read: HTTP $db"
+          [ "$auth" = "200" ] && [ "$db" = "200" ]
