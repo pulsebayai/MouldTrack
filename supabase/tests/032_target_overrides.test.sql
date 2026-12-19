@@ -3,7 +3,7 @@
 -- Self-contained; rolled back. Dates are offsets from today's plant date.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(97);
+select plan(99);
 
 create temp table ids (k text primary key, v uuid);
 create function pg_temp.id(k text) returns uuid language sql as $$ select v from ids where k = $1 $$;
@@ -67,6 +67,9 @@ insert into ids values ('m1', '53000000-0000-4000-c620-0000000000a1'), ('m2', '5
 grant select on ids to authenticated, anon;
 create temp table today as select app.plant_date(pg_temp.id('tx')) as d;
 grant select on today to authenticated, anon;
+-- 'Running now' starts an hour before p_now (whole hour), never before p_now's own day: R1 below needs an occurrence that started TODAY.
+create function pg_temp.runnow_start(p_now timestamp) returns timestamp language sql immutable as $$
+  select greatest(date_trunc('hour', p_now - interval '1 hour'), date_trunc('day', p_now)) $$;
 create function pg_temp.eff(m text, p text, sh text, off int) returns integer language sql as $$
   select app.effective_target(pg_temp.id($1), pg_temp.id($2), pg_temp.id($3), (select d + $4 from today)) $$;
 create function pg_temp.ov(m text, p text, sh text, off int) returns integer language sql as $$
@@ -249,17 +252,21 @@ reset role;
 select pg_temp.as_user('uax');
 insert into public.shift (id, tenant_id, site_id, name, start_time, end_time) values
   ('54000000-0000-4000-c620-0000000000a9', pg_temp.id('tx'), '51000000-0000-4000-c620-00000000000a', 'Running now',
-   date_trunc('hour', (now() at time zone 'Asia/Kolkata') - interval '1 hour')::time, date_trunc('hour', (now() at time zone 'Asia/Kolkata') + interval '2 hours')::time);
+   pg_temp.runnow_start(now() at time zone 'Asia/Kolkata')::time, date_trunc('hour', (now() at time zone 'Asia/Kolkata') + interval '2 hours')::time);
 insert into public.shift (id, tenant_id, site_id, name, start_time, end_time) values
   ('54000000-0000-4000-c620-0000000000aa', pg_temp.id('tx'), '51000000-0000-4000-c620-00000000000a', 'Early', '00:00', '00:15');
--- owner-approved 2026-11-19 (test-reliability): the 'runnow' occurrence starts on the plant date of (now - 1 h), not always today; between 00:00 and 01:00 IST that is the previous date. Same assertions.
+-- owner-approved 2026-11-19 + 2026-12-19 (test-reliability): the 'runnow' occurrence starts at pg_temp.runnow_start(now): an hour ago,
+-- but never before today's 00:00. Before 2026-12-19 it started on the previous plant date between 00:00 and 01:00 IST, and the
+-- RPC then refused the earlier rule first ('Targets can't start in the past'), failing 92, 93 and 95 (main CI, 00:37 IST). Same assertions.
+select is(pg_temp.runnow_start(timestamp '2026-12-19 00:37'), timestamp '2026-12-19 00:00', 'R1 setup: between 00:00 and 01:00 the running shift starts at 00:00 today');
+select is(pg_temp.runnow_start(timestamp '2026-12-19 10:37'), timestamp '2026-12-19 09:00', 'R1 setup: otherwise it started at the whole hour before');
 insert into ids values ('runnow', '54000000-0000-4000-c620-0000000000a9'), ('early', '54000000-0000-4000-c620-0000000000aa');
-select is((pg_temp.err(format($$ select public.sh_set_target_override(gen_random_uuid(), %L, %L, %L, 5, %L) $$, pg_temp.id('m1'), pg_temp.id('p1'), pg_temp.id('runnow'), ((now() at time zone 'Asia/Kolkata') - interval '1 hour')::date)) - 'message'),
+select is((pg_temp.err(format($$ select public.sh_set_target_override(gen_random_uuid(), %L, %L, %L, 5, %L) $$, pg_temp.id('m1'), pg_temp.id('p1'), pg_temp.id('runnow'), pg_temp.runnow_start(now() at time zone 'Asia/Kolkata')::date)) - 'message'),
   '{"code":"guard","field":"occurrence_started","sqlstate":"P0001"}'::jsonb, 'R1: an override from the date of a running occurrence is refused');
-select is((pg_temp.err(format($$ select public.sh_set_target_override(gen_random_uuid(), %L, %L, %L, 5, %L) $$, pg_temp.id('m1'), pg_temp.id('p1'), pg_temp.id('runnow'), ((now() at time zone 'Asia/Kolkata') - interval '1 hour')::date)))->>'message',
+select is((pg_temp.err(format($$ select public.sh_set_target_override(gen_random_uuid(), %L, %L, %L, 5, %L) $$, pg_temp.id('m1'), pg_temp.id('p1'), pg_temp.id('runnow'), pg_temp.runnow_start(now() at time zone 'Asia/Kolkata')::date)))->>'message',
   'This shift has already started — use Cover for this shift', 'R1: the message points to Cover');
 select is((public.sh_set_target_override(gen_random_uuid(), pg_temp.id('m1'), pg_temp.id('p1'), pg_temp.id('runnow'), 5, (select d + 1 from today)))->>'ok', 'true', 'R1: from the next occurrence it is fine');
-select is((pg_temp.err(format($$ select public.sh_end_target_override(gen_random_uuid(), %L, %L, %L, %L) $$, pg_temp.id('m1'), pg_temp.id('p1'), pg_temp.id('runnow'), ((now() at time zone 'Asia/Kolkata') - interval '1 hour')::date)))->>'field',
+select is((pg_temp.err(format($$ select public.sh_end_target_override(gen_random_uuid(), %L, %L, %L, %L) $$, pg_temp.id('m1'), pg_temp.id('p1'), pg_temp.id('runnow'), pg_temp.runnow_start(now() at time zone 'Asia/Kolkata')::date)))->>'field',
   'occurrence_started', 'R1: ending from the date of a running occurrence is refused too');
 select is((public.sh_end_target_override(gen_random_uuid(), pg_temp.id('m1'), pg_temp.id('p1'), pg_temp.id('runnow'), (select d + 3 from today)))->>'ok', 'true', 'R1: ending from a later date is fine');
 select case when (now() at time zone 'Asia/Kolkata')::time >= time '00:15' then
